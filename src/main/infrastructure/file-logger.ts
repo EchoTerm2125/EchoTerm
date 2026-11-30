@@ -209,7 +209,7 @@ export class FileLogger {
       const record: Record<string, unknown> = {
         ts: new Date().toISOString(),
         lvl: level,
-        ev: event,
+        ev: truncate(sanitizeText(event, this.secrets), KEY_TEXT_LIMIT),
       };
 
       if (fields) {
@@ -229,7 +229,7 @@ export class FileLogger {
         line = JSON.stringify({
           ts: record.ts,
           lvl: level,
-          ev: event,
+          ev: record.ev,
           error: '<unserializable>',
         });
       }

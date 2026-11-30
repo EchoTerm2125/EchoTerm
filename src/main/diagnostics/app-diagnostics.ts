@@ -38,7 +38,6 @@ const RENDERER_CONSOLE_PREFIXES: Array<[string, string]> = [
   ['Failed to save update settings:', 'update-settings-save'],
   ['Auto-update error:', 'auto-update'],
   ['Failed to load app info:', 'app-info'],
-  ['i18n:', 'i18n'],
 ];
 
 /**

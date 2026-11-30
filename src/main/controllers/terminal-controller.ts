@@ -60,7 +60,7 @@ export class TerminalController {
   }
 
   spawn(shellKey: string, sessionId?: number) {
-    this.log?.('pty.spawn-request', {
+    this.log?.('info', 'pty.spawn-request', {
       shellKey: safeShellKey(shellKey),
       requestedId: safeRequestedId(sessionId),
     });
@@ -72,14 +72,15 @@ export class TerminalController {
     const events = sessionEvents(this.registry, id, this.send);
     const result = this.spawnShellSession.execute(shellKey, id, os.homedir(), events);
     if ('error' in result) {
-      this.log?.('pty.spawn-failed', {
+      this.log?.('warn', 'pty.spawn-failed', {
         shellKey: safeShellKey(shellKey),
         errorCode: result.errorCode ?? '<none>',
+        error: result.error,
       });
       return { error: result.error, errorCode: result.errorCode };
     }
     this.registry.register(id, { handle: result.handle, shell: shellKey });
-    this.log?.('pty.spawn', { id: safeId(result.id), shell: safeShellKey(result.shell) });
+    this.log?.('info', 'pty.spawn', { id: safeId(result.id), shell: safeShellKey(result.shell) });
     return { id: result.id, shell: result.shell };
   }
 
@@ -90,7 +91,7 @@ export class TerminalController {
       session.handle.write(data);
     } catch (error) {
       // A dead pty must not surface as an uncaughtException in main
-      this.log?.('pty.write-error', { id: safeId(id), error });
+      this.log?.('warn', 'pty.write-error', { id: safeId(id), error });
     }
   }
 
@@ -100,18 +101,18 @@ export class TerminalController {
     try {
       session.handle.resize(cols, rows);
     } catch (error) {
-      this.log?.('pty.resize-error', { id: safeId(id), error });
+      this.log?.('warn', 'pty.resize-error', { id: safeId(id), error });
     }
   }
 
   kill(id: number): void {
     const session = this.registry.get(id);
-    this.log?.('pty.kill-request', { id: safeId(id), found: !!session });
+    this.log?.('info', 'pty.kill-request', { id: safeId(id), found: !!session });
     if (session) {
       try {
         session.handle.kill();
       } catch (error) {
-        this.log?.('pty.kill-error', { id: safeId(id), error });
+        this.log?.('warn', 'pty.kill-error', { id: safeId(id), error });
       }
       this.registry.remove(id);
     }

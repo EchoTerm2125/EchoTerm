@@ -7,7 +7,9 @@ import type { SessionEvents } from '../../application/session-events';
 
 export type SendToRenderer = (channel: string, ...args: unknown[]) => void;
 
-export type LogFn = (event: string, fields?: Record<string, unknown>) => void;
+export type LogLevel = 'info' | 'warn' | 'error';
+
+export type LogFn = (level: LogLevel, event: string, fields?: Record<string, unknown>) => void;
 
 export interface Session {
   handle: PtyProcessHandle;
@@ -36,7 +38,7 @@ export class SessionRegistry {
 
   register(id: number, session: Session): void {
     this.sessions.set(id, session);
-    this.log?.('pty.register', { id, shell: session.shell, total: this.sessions.size });
+    this.log?.('info', 'pty.register', { id, shell: session.shell, total: this.sessions.size });
   }
 
   get(id: number): Session | undefined {
@@ -49,11 +51,11 @@ export class SessionRegistry {
 
   remove(id: number): void {
     this.sessions.delete(id);
-    this.log?.('pty.remove', { id, total: this.sessions.size });
+    this.log?.('info', 'pty.remove', { id, total: this.sessions.size });
   }
 
   killAll(): void {
-    this.log?.('pty.kill-all', { count: this.sessions.size });
+    this.log?.('info', 'pty.kill-all', { count: this.sessions.size });
     for (const [, session] of this.sessions) {
       session.handle.kill();
     }

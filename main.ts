@@ -79,7 +79,7 @@ const connectionFolderRepo = new FileConnectionFolderRepository(vault);
 const ptyGateway = new NodePtyGateway();
 const sessionConfigStore = new TempSessionConfigStore();
 const shellDetector = new WindowsShellDetector();
-const sessionRegistry = new SessionRegistry((event, fields) => logger.info(event, fields));
+const sessionRegistry = new SessionRegistry((level, event, fields) => logger[level](event, fields));
 const sessionSnapshotStore = new FileSessionSnapshotStore(
   path.join(app.getPath('userData'), 'session.json'),
 );
@@ -220,7 +220,7 @@ const terminalController = new TerminalController(
   dialogs,
   sessionRegistry,
   sendToRenderer,
-  (event, fields) => logger.info(event, fields),
+  (level, event, fields) => logger[level](event, fields),
 );
 
 const sshController = new SshController(
@@ -289,7 +289,7 @@ function createWindow() {
       logger.warn('window.close-installing-update');
       return;
     }
-    logger.info('window.close-requested', { installingUpdate });
+    logger.info('window.close-requested');
     // Prevent immediate close — ask renderer to confirm first
     e.preventDefault();
     mainWindow.webContents.send('app:confirm-close');

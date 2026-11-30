@@ -183,6 +183,12 @@ describe('FileLogger', () => {
     expect(raw).not.toContain('polluted');
   });
 
+  it('scrubs the event name before persisting it', () => {
+    logger.info(`ev-${SECRETS.username}-${SECRETS.hostname}`, { ok: true });
+
+    expect(records()[0].ev).toBe('ev-<user>-<host>');
+  });
+
   it('keeps every rotated file valid JSON and appends the newest record to the base file', () => {
     const small = new FileLogger(dir, SECRETS, { maxBytes: 300, maxFiles: 3 });
     for (let index = 0; index < 12; index++) {

@@ -11,7 +11,6 @@ describe('classifyRendererConsoleMessage', () => {
     ['Failed to save update settings: readonly', 'update-settings-save'],
     ['Auto-update error: network', 'auto-update'],
     ['Failed to load app info: ipc', 'app-info'],
-    ['i18n: missing locale', 'i18n'],
   ])('maps %j to %j', (message, code) => {
     expect(classifyRendererConsoleMessage(message)).toBe(code);
   });
@@ -23,11 +22,9 @@ describe('classifyRendererConsoleMessage', () => {
 
   it('matches prefixes case-sensitively', () => {
     expect(classifyRendererConsoleMessage('restore failed: lowercase')).toBe('other');
-    expect(classifyRendererConsoleMessage('I18N: uppercase')).toBe('other');
   });
 
   it('matches only at the start of the message', () => {
     expect(classifyRendererConsoleMessage('prefix Restore failed: no')).toBe('other');
-    expect(classifyRendererConsoleMessage('i18n: suffix')).toBe('i18n');
   });
 });
