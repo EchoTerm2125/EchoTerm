@@ -9,7 +9,25 @@ import type { DialogService } from '../../domain/ports/dialog-service';
 import type { ShellDetector } from '../../domain/ports/shell-detector';
 import type { SpawnShellSession } from '../../application/use-cases/spawn-shell-session';
 import { sessionEvents } from './session-registry';
-import type { SendToRenderer, SessionRegistry } from './session-registry';
+import type { LogFn, SendToRenderer, SessionRegistry } from './session-registry';
+
+const SAFE_SHELL_KEYS = new Set(['powershell', 'cmd', 'gitbash', 'ssh', 'wsl']);
+
+/** IPC values are untrusted; only known shell identifiers may be persisted. */
+function safeShellKey(value: unknown): string {
+  return typeof value === 'string' && SAFE_SHELL_KEYS.has(value) ? value : '<unknown>';
+}
+
+/** Only positive integers are meaningful session ids. */
+function safeId(value: unknown): number | '<invalid>' {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : '<invalid>';
+}
+
+/** Undefined/null mean "no id requested"; anything else is validated. */
+function safeRequestedId(value: unknown): number | '<invalid>' | null {
+  if (value === undefined || value === null) return null;
+  return safeId(value);
+}
 
 export class TerminalController {
   constructor(
@@ -18,6 +36,7 @@ export class TerminalController {
     private readonly dialogs: DialogService,
     private readonly registry: SessionRegistry,
     private readonly send: SendToRenderer,
+    private readonly log?: LogFn,
   ) {}
 
   getDefaultShells() {
@@ -41,6 +60,10 @@ export class TerminalController {
   }
 
   spawn(shellKey: string, sessionId?: number) {
+    this.log?.('pty.spawn-request', {
+      shellKey: safeShellKey(shellKey),
+      requestedId: safeRequestedId(sessionId),
+    });
     // Restore reserves ids for Panes it creates before their session starts;
     // starting under that id is what keeps the Pane's identity stable.
     const id = Number.isInteger(sessionId) && (sessionId as number) > 0
@@ -48,25 +71,48 @@ export class TerminalController {
       : this.registry.createId();
     const events = sessionEvents(this.registry, id, this.send);
     const result = this.spawnShellSession.execute(shellKey, id, os.homedir(), events);
-    if ('error' in result) return { error: result.error, errorCode: result.errorCode };
+    if ('error' in result) {
+      this.log?.('pty.spawn-failed', {
+        shellKey: safeShellKey(shellKey),
+        errorCode: result.errorCode ?? '<none>',
+      });
+      return { error: result.error, errorCode: result.errorCode };
+    }
     this.registry.register(id, { handle: result.handle, shell: shellKey });
+    this.log?.('pty.spawn', { id: safeId(result.id), shell: safeShellKey(result.shell) });
     return { id: result.id, shell: result.shell };
   }
 
   write(id: number, data: string): void {
     const session = this.registry.get(id);
-    if (session) session.handle.write(data);
+    if (!session) return;
+    try {
+      session.handle.write(data);
+    } catch (error) {
+      // A dead pty must not surface as an uncaughtException in main
+      this.log?.('pty.write-error', { id: safeId(id), error });
+    }
   }
 
   resize(id: number, cols: number, rows: number): void {
     const session = this.registry.get(id);
-    if (session) session.handle.resize(cols, rows);
+    if (!session) return;
+    try {
+      session.handle.resize(cols, rows);
+    } catch (error) {
+      this.log?.('pty.resize-error', { id: safeId(id), error });
+    }
   }
 
   kill(id: number): void {
     const session = this.registry.get(id);
+    this.log?.('pty.kill-request', { id: safeId(id), found: !!session });
     if (session) {
-      session.handle.kill();
+      try {
+        session.handle.kill();
+      } catch (error) {
+        this.log?.('pty.kill-error', { id: safeId(id), error });
+      }
       this.registry.remove(id);
     }
   }

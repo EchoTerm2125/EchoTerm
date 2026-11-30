@@ -1,5 +1,10 @@
 const { app, BrowserWindow, ipcMain, Menu, safeStorage, session } = require('electron');
+const os = require('os');
 const path = require('path');
+
+// Diagnostics
+import { FileLogger } from './src/main/infrastructure/file-logger';
+import { installAppDiagnostics } from './src/main/diagnostics/app-diagnostics';
 
 // Infrastructure adapters
 import { CryptoVault } from './src/main/infrastructure/crypto-vault';
@@ -32,11 +37,36 @@ import { SshController } from './src/main/controllers/ssh-controller';
 import { TerminalController } from './src/main/controllers/terminal-controller';
 import { UpdateController } from './src/main/controllers/update-controller';
 
+// ─── Diagnostic logger (created before any handler can fail) ─────────────────
+function readUsername(): string {
+  try {
+    return os.userInfo().username;
+  } catch {
+    return '';
+  }
+}
+
+const logger = new FileLogger(
+  path.join(app.getPath('userData'), 'logs'),
+  {
+    homeDir: os.homedir(),
+    username: readUsername(),
+    hostname: os.hostname(),
+    userDataPath: app.getPath('userData'),
+    appDataPath: process.env.APPDATA,
+  },
+);
+
 // ─── Global error handlers ──────────────────────────────────────────────────
+process.on('exit', (code) => {
+  logger.info('process.exit', { code });
+});
 process.on('uncaughtException', (err) => {
+  logger.error('process.uncaught-exception', { error: err });
   console.error('Uncaught Exception:', err);
 });
 process.on('unhandledRejection', (reason) => {
+  logger.error('process.unhandled-rejection', { error: reason });
   console.error('Unhandled Rejection:', reason);
 });
 
@@ -49,10 +79,26 @@ const connectionFolderRepo = new FileConnectionFolderRepository(vault);
 const ptyGateway = new NodePtyGateway();
 const sessionConfigStore = new TempSessionConfigStore();
 const shellDetector = new WindowsShellDetector();
-const sessionRegistry = new SessionRegistry();
+const sessionRegistry = new SessionRegistry((event, fields) => logger.info(event, fields));
 const sessionSnapshotStore = new FileSessionSnapshotStore(
   path.join(app.getPath('userData'), 'session.json'),
 );
+
+logger.info('app.start', {
+  version: app.getVersion(),
+  electron: process.versions.electron,
+  chrome: process.versions.chrome,
+  node: process.versions.node,
+  v8: process.versions.v8,
+  platform: process.platform,
+  arch: process.arch,
+  packaged: app.isPackaged,
+});
+
+installAppDiagnostics(app, logger, {
+  getSessionCount: () => sessionRegistry.count(),
+  getWindowCount: () => BrowserWindow.getAllWindows().length,
+});
 
 let mainWindow = null;
 
@@ -136,6 +182,7 @@ function createSearchWindow(): Electron.BrowserWindow | null {
 const gotTheLock = app.requestSingleInstanceLock();
 
 if (!gotTheLock) {
+  logger.warn('app.exit-no-single-instance-lock');
   app.quit();
 } else {
   // Remove session configs left behind by a crash/kill (onExit never fired).
@@ -143,6 +190,7 @@ if (!gotTheLock) {
   // instance's session config dirs.
   sessionConfigStore.sweep();
   app.on('second-instance', () => {
+    logger.info('app.second-instance');
     // Focus the already-open window instead of opening a second one
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -172,6 +220,7 @@ const terminalController = new TerminalController(
   dialogs,
   sessionRegistry,
   sendToRenderer,
+  (event, fields) => logger.info(event, fields),
 );
 
 const sshController = new SshController(
@@ -207,6 +256,7 @@ const sshController = new SshController(
 
 // ─── Window ───────────────────────────────────────────────────────────────────
 function createWindow() {
+  logger.info('window.create');
   mainWindow = new BrowserWindow({
     width: 1100,
     height: 700,
@@ -225,6 +275,7 @@ function createWindow() {
 
   // Compiled main process lives in build/, sources stay at project root
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  mainWindow.once('ready-to-show', () => logger.info('window.ready'));
 
   // DevTools in dev
   if (!app.isPackaged) {
@@ -234,7 +285,11 @@ function createWindow() {
   mainWindow.on('close', (e) => {
     // Installing an update: the user already confirmed in the install warning,
     // so let the window close and the installer run.
-    if (installingUpdate) return;
+    if (installingUpdate) {
+      logger.warn('window.close-installing-update');
+      return;
+    }
+    logger.info('window.close-requested', { installingUpdate });
     // Prevent immediate close — ask renderer to confirm first
     e.preventDefault();
     mainWindow.webContents.send('app:confirm-close');
@@ -260,11 +315,17 @@ ipcMain.on('window:maximize-toggle', () => {
   else mainWindow.maximize();
 });
 // Goes through the 'close' interceptor, so the renderer confirm flow is preserved
-ipcMain.on('window:close', () => { if (mainWindow) mainWindow.close(); });
+ipcMain.on('window:close', () => {
+  if (mainWindow) {
+    logger.info('window.close-button');
+    mainWindow.close();
+  }
+});
 ipcMain.handle('window:is-maximized', () => (mainWindow ? mainWindow.isMaximized() : false));
 
 // IPC: renderer confirms it's OK to close
 ipcMain.on('app:close-confirmed', () => {
+  logger.info('window.close-confirmed');
   if (mainWindow) {
     // Remove the close listener so it doesn't trigger again
     mainWindow.removeAllListeners('close');
@@ -292,8 +353,10 @@ ipcMain.handle('app:clear-all-data', async () => {
     // Forget the last layout as well: a first launch must not restore it
     sessionSnapshotStore.clear();
     // Terminate pty sessions before exiting
+    logger.warn('app.clear-all-data', { sessionCount: sessionRegistry.count() });
     sessionRegistry.killAll();
     app.relaunch();
+    logger.info('app.relaunch-exit');
     app.exit(0);
     return { success: true };
   } catch (err) {
@@ -334,6 +397,7 @@ if (gotTheLock) {
 }
 
 app.on('window-all-closed', () => {
+  logger.info('app.window-all-closed', { sessionCount: sessionRegistry.count() });
   // Kill all pty processes
   sessionRegistry.killAll();
   if (process.platform !== 'darwin') app.quit();
@@ -390,6 +454,7 @@ ipcMain.handle('session:save', (event, snapshot) => {
     // Best-effort persistence: the renderer warns once and keeps the app
     // running — restore is never worth interrupting work for. Reporting the
     // failure here also keeps the renderer from recording the write as done.
+    logger.warn('session.save-failed', { error: err });
     return { error: (err && err.message) || String(err) };
   }
 });
@@ -464,6 +529,7 @@ ipcMain.handle('update:get-settings', () => updateController.getSettings());
 ipcMain.handle('update:set-settings', (event, patch) => updateController.setSettings(patch));
 ipcMain.handle('update:get-build-type', () => ({ portable: updateController.isPortableBuild() }));
 ipcMain.handle('update:install', () => {
+  logger.info('app.update-install-requested');
   // Only bypass the close interceptor when the install will actually quit the
   // app: portable/zip builds open the GitHub page (no app close), and a run
   // with nothing downloaded must not silently disable the close-confirm for
@@ -475,6 +541,7 @@ ipcMain.handle('update:install', () => {
   }
   try {
     const outcome = updateController.installUpdate();
+    logger.info('app.update-install-result', { success: outcome.success, error: outcome.error });
     // quitAndInstall can silently fail to start; only keep the close
     // interceptor bypassed when the install actually proceeded.
     if (!outcome.success) installingUpdate = false;
@@ -483,6 +550,7 @@ ipcMain.handle('update:install', () => {
     // The quit-and-install did not proceed — restore the close interceptor so
     // future window closes still ask the renderer for confirmation.
     installingUpdate = false;
+    logger.error('app.update-install-error', { error: err });
     console.error('Update install failed:', err);
     return { success: false, error: err instanceof Error ? err.message : String(err) };
   }
